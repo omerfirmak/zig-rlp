@@ -6,6 +6,7 @@ const hasFn = std.meta.hasFn;
 
 pub const deserialize = @import("deserialize.zig").deserialize;
 const common = @import("common.zig");
+const DeserializationError = @import("deserialize.zig").DeserializationError;
 const sizeAndDataOffset = common.sizeAndDataOffset;
 
 fn writeLengthLength(length: usize, list: *ArrayList(u8)) !u8 {
@@ -256,7 +257,7 @@ pub const RawRLPValue = union(enum) {
 
     pub fn decodeFromRLP(self: *RawRLPValue, _: Allocator, serialized: []const u8) !usize {
         const r = try sizeAndDataOffset(serialized);
-        if (r.size > serialized.len - r.offset) return error.RlpPayloadTooShort;
+        if (r.size > serialized.len - r.offset) return DeserializationError.RlpPayloadTooShort;
         const consumed = r.offset + r.size;
         self.* = .{ .value = serialized[0..consumed] };
         return consumed;

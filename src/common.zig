@@ -1,4 +1,5 @@
 const std = @import("std");
+const DeserializationError = @import("deserialize.zig").DeserializationError;
 
 pub const rlpByteListShortHeader = 0x80;
 pub const rlpByteListLongHeader = 0xb7;
@@ -14,7 +15,7 @@ pub inline fn safeReadSliceIntBig(comptime T: type, payload: []const u8, out: *T
     // may be shorter than @sizeOf(T) (readVarInt 0-extends) or empty (=> 0). A value
     // wider than the target type is an overflow and rejected rather than truncated.
     // NOTE: this is only working if the uint's byte length is a power of 2.
-    if (payload.len > @sizeOf(T)) return error.RlpIntPayloadTooLong;
+    if (payload.len > @sizeOf(T)) return DeserializationError.RlpIntPayloadTooLong;
     out.* = std.mem.readVarInt(T, payload, .big);
 }
 
@@ -22,14 +23,14 @@ pub inline fn safeReadSliceIntBig(comptime T: type, payload: []const u8, out: *T
 // payloads that don't fit the short form.
 fn readLongSize(payload: []const u8, size_size: usize) !usize {
     if (payload.len < 1 + size_size) {
-        return error.RlpPayloadTooShort;
+        return DeserializationError.RlpPayloadTooShort;
     }
     const size_bytes = payload[1 .. 1 + size_size];
-    if (size_bytes[0] == 0) return error.RlpNonCanonicalSize;
+    if (size_bytes[0] == 0) return DeserializationError.RlpNonCanonicalSize;
 
     var size: usize = undefined;
     try safeReadSliceIntBig(usize, size_bytes, &size);
-    if (size <= rlpShortMaxLen) return error.RlpNonCanonicalSize;
+    if (size <= rlpShortMaxLen) return DeserializationError.RlpNonCanonicalSize;
     return size;
 }
 
@@ -40,7 +41,7 @@ pub fn sizeAndDataOffset(payload: []const u8) !struct { size: usize, offset: usi
     var offset: usize = undefined;
 
     if (payload.len == 0) {
-        return error.RlpPayloadTooShort;
+        return DeserializationError.RlpPayloadTooShort;
     }
 
     if (payload[0] < rlpByteListShortHeader) {
@@ -51,7 +52,7 @@ pub fn sizeAndDataOffset(payload: []const u8) !struct { size: usize, offset: usi
         offset = 1;
         // A single byte below 0x80 is its own encoding.
         if (size == 1 and payload.len > 1 and payload[1] < rlpByteListShortHeader) {
-            return error.RlpNonCanonicalSize;
+            return DeserializationError.RlpNonCanonicalSize;
         }
     } else if (payload[0] < rlpListShortHeader) {
         const size_size = @as(usize, payload[0] - rlpByteListLongHeader);

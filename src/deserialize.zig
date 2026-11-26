@@ -17,13 +17,30 @@ const rlpListLongHeader = common.rlpListLongHeader;
 const safeReadSliceIntBig = common.safeReadSliceIntBig;
 const sizeAndDataOffset = common.sizeAndDataOffset;
 
+pub const DeserializationError = error{
+    EOF,
+    NotAnRLPList,
+    InvalidSerializedLength,
+    OffsetOverflow,
+    OutOfMemory,
+    RlpPayloadTooShort,
+    RlpNonCanonicalSize,
+    RlpNonCanonicalInt,
+    RlpIntPayloadTooLong,
+    RlpExpectedString,
+    RlpInvalidLength,
+    RlpInvalidBoolean,
+    RlpTooManyElements,
+    UnsupportedType,
+};
+
 // Count the number of elements in a list
 fn countRlpListItems(serialized: []const u8) !usize {
     var offset: usize = 0;
     var list_size: usize = 0;
     while (offset < serialized.len) : (list_size += 1) {
         const temp = try sizeAndDataOffset(serialized[offset..]);
-        if (temp.size > serialized.len - offset - temp.offset) return error.RlpPayloadTooShort;
+        if (temp.size > serialized.len - offset - temp.offset) return DeserializationError.RlpPayloadTooShort;
         offset += temp.offset + temp.size;
     }
     return list_size;
@@ -31,7 +48,7 @@ fn countRlpListItems(serialized: []const u8) !usize {
 
 // Integers and byte strings are encoded as strings, never as lists.
 fn rejectList(serialized: []const u8) !void {
-    if (serialized.len > 0 and serialized[0] >= rlpListShortHeader) return error.RlpExpectedString;
+    if (serialized.len > 0 and serialized[0] >= rlpListShortHeader) return DeserializationError.RlpExpectedString;
 }
 
 // Returns the amount of data consumed from `serialized`.
@@ -59,25 +76,25 @@ pub fn deserialize(comptime T: type, allocator: Allocator, serialized: []const u
             }
             try rejectList(serialized);
             const r = try sizeAndDataOffset(serialized);
-            if (r.size > serialized.len - r.offset) return error.RlpPayloadTooShort;
+            if (r.size > serialized.len - r.offset) return DeserializationError.RlpPayloadTooShort;
             // zero is the empty string, any other leading zero byte is non-canonical
-            if (r.size > 0 and serialized[r.offset] == 0) return error.RlpNonCanonicalInt;
+            if (r.size > 0 and serialized[r.offset] == 0) return DeserializationError.RlpNonCanonicalInt;
             try safeReadSliceIntBig(T, serialized[r.offset .. r.offset + r.size], out);
             return r.offset + r.size;
         },
         .@"struct" => |struc| {
             if (serialized.len == 0) {
-                return error.EOF;
+                return DeserializationError.EOF;
             }
             // A structure is encoded as a list, not
             // a bitstring.
             if (serialized[0] < rlpListShortHeader) {
-                return error.NotAnRLPList;
+                return DeserializationError.NotAnRLPList;
             }
 
             const r = try sizeAndDataOffset(serialized);
             if (r.size > serialized.len - r.offset) {
-                return error.InvalidSerializedLength;
+                return DeserializationError.InvalidSerializedLength;
             }
             // limit of the struct's rlp encoding inside the larger buffer
             const limit = r.offset + r.size;
@@ -85,12 +102,12 @@ pub fn deserialize(comptime T: type, allocator: Allocator, serialized: []const u
             var offset = r.offset;
             inline for (struc.field_names, struc.field_types) |field_name, field_type| {
                 if (offset > limit) {
-                    return error.OffsetOverflow;
+                    return DeserializationError.OffsetOverflow;
                 }
                 offset += try deserialize(field_type, allocator, serialized[offset..limit], &@field(out.*, field_name));
             }
             if (offset != limit and !(@hasDecl(T, "rlp_ignore_trailing") and T.rlp_ignore_trailing)) {
-                return error.RlpTooManyElements;
+                return DeserializationError.RlpTooManyElements;
             }
 
             return limit;
@@ -99,7 +116,7 @@ pub fn deserialize(comptime T: type, allocator: Allocator, serialized: []const u
             .slice => if (ptr.child == u8) {
                 try rejectList(serialized);
                 const r = try sizeAndDataOffset(serialized);
-                if (r.size > serialized.len - r.offset) return error.RlpPayloadTooShort;
+                if (r.size > serialized.len - r.offset) return DeserializationError.RlpPayloadTooShort;
                 if (ptr.attrs.@"const") {
                     out.* = serialized[r.offset .. r.offset + r.size];
                 } else {
@@ -108,13 +125,13 @@ pub fn deserialize(comptime T: type, allocator: Allocator, serialized: []const u
                 }
                 return r.offset + r.size;
             } else {
-                if (serialized.len == 0) return error.RlpPayloadTooShort;
+                if (serialized.len == 0) return DeserializationError.RlpPayloadTooShort;
                 if (serialized[0] < rlpListShortHeader) {
-                    return error.NotAnRLPList;
+                    return DeserializationError.NotAnRLPList;
                 }
 
                 const r = try sizeAndDataOffset(serialized);
-                if (r.size > serialized.len - r.offset) return error.RlpPayloadTooShort;
+                if (r.size > serialized.len - r.offset) return DeserializationError.RlpPayloadTooShort;
                 const end = r.offset + r.size;
 
                 const list_size = try countRlpListItems(serialized[r.offset..end]);
@@ -137,17 +154,17 @@ pub fn deserialize(comptime T: type, allocator: Allocator, serialized: []const u
                 return deserialize(ptr.child, allocator, serialized, out.*);
             },
             // TODO missing: Many, C
-            else => return error.UnsupportedType,
+            else => return DeserializationError.UnsupportedType,
         },
         .array => |ary| if (@sizeOf(ary.child) == 1) {
             try rejectList(serialized);
             const r = try sizeAndDataOffset(serialized);
-            if (r.size > serialized.len - r.offset) return error.RlpPayloadTooShort;
-            if (r.size != ary.len) return error.RlpInvalidLength;
+            if (r.size > serialized.len - r.offset) return DeserializationError.RlpPayloadTooShort;
+            if (r.size != ary.len) return DeserializationError.RlpInvalidLength;
             // this is a fixed-size array, so the destination has already been allocated.
             std.mem.copyForwards(u8, out.*[0..], serialized[r.offset .. r.offset + r.size]);
             return r.offset + r.size;
-        } else return error.UnsupportedType,
+        } else return DeserializationError.UnsupportedType,
         .optional => |opt| {
             // There are two types of optional: those in the
             // middle of a structure, that MUST be represented
@@ -175,7 +192,7 @@ pub fn deserialize(comptime T: type, allocator: Allocator, serialized: []const u
         },
         .bool => {
             const r = try sizeAndDataOffset(serialized);
-            if (r.size > serialized.len - r.offset) return error.RlpPayloadTooShort;
+            if (r.size > serialized.len - r.offset) return DeserializationError.RlpPayloadTooShort;
             const payload = serialized[r.offset .. r.offset + r.size];
             // Canonical RLP encodes false as the empty byte string (0x80) and
             // true as 0x01. A bare 0x00 is accepted as false because encoders
@@ -186,13 +203,13 @@ pub fn deserialize(comptime T: type, allocator: Allocator, serialized: []const u
                 1 => switch (payload[0]) {
                     0 => false,
                     1 => true,
-                    else => return error.RlpInvalidBoolean,
+                    else => return DeserializationError.RlpInvalidBoolean,
                 },
-                else => return error.RlpInvalidBoolean,
+                else => return DeserializationError.RlpInvalidBoolean,
             };
             return r.offset + r.size;
         },
-        else => return error.UnsupportedType,
+        else => return DeserializationError.UnsupportedType,
     };
 }
 
